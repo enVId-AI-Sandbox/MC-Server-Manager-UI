@@ -43,6 +43,13 @@ async function main() {
     const narrow = await scanFolders(new Set());
     assert.ok(!narrow.some(candidate => candidate.name === 'old-survival'), 'parent scan can be switched off');
 
+    // Deleting an imported server ignores both its docker container name and preserved folder path
+    const { isImportCandidateIgnored } = await import('../lib/server/existingServers');
+    assert.equal(isImportCandidateIgnored({ key: 'docker:mclobby', folderPath: '/mclobby', containerName: 'mclobby' }, ['folder:/mclobby']), true);
+    assert.equal(isImportCandidateIgnored({ key: 'folder:/mclobby', folderPath: '/mclobby' }, ['folder:/mclobby']), true);
+    assert.equal(isImportCandidateIgnored({ key: 'docker:mclobby', folderPath: '/other', containerName: 'mclobby' }, ['docker:mclobby']), true);
+    assert.equal(isImportCandidateIgnored({ key: 'folder:/survival', folderPath: '/survival' }, ['folder:/mclobby']), false);
+
     await fs.rm(parent, { recursive: true, force: true });
     console.log('All existing server checks passed');
 }

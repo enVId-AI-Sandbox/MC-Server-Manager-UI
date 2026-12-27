@@ -19,6 +19,18 @@ async function environmentId(): Promise<number> {
     return portainer.getValidEnvironmentId(stored);
 }
 
+export function isImportCandidateIgnored(
+    candidate: Pick<ImportCandidate, 'key' | 'folderPath' | 'containerName'>,
+    ignoredKeys: string[],
+): boolean {
+    if (ignoredKeys.length === 0) return false;
+    const set = new Set(ignoredKeys);
+    if (set.has(candidate.key)) return true;
+    if (candidate.folderPath && set.has(`folder:${candidate.folderPath}`)) return true;
+    if (candidate.containerName && set.has(`docker:${candidate.containerName}`)) return true;
+    return false;
+}
+
 export async function getIgnoredKeys(): Promise<string[]> {
     await dbConnect();
     const stored = await PlatformSettings.findOne({ key: 'platform' }, 'ignoredImportKeys').lean<{ ignoredImportKeys?: string[] } | null>();
@@ -26,8 +38,18 @@ export async function getIgnoredKeys(): Promise<string[]> {
 }
 
 export async function ignoreServers(keys: string[]): Promise<void> {
+    const cleaned = [...new Set(keys.map(k => k.trim()).filter(Boolean))].slice(0, 200);
+    if (cleaned.length === 0) return;
     await dbConnect();
-    await PlatformSettings.updateOne({ key: 'platform' }, { $addToSet: { ignoredImportKeys: { $each: keys.slice(0, 200) } } }, { upsert: true });
+    await PlatformSettings.updateOne({ key: 'platform' }, { $addToSet: { ignoredImportKeys: { $each: cleaned } } }, { upsert: true });
+    cache = null;
+}
+
+export async function unignoreServers(keys: string[]): Promise<void> {
+    const cleaned = [...new Set(keys.map(k => k.trim()).filter(Boolean))];
+    if (cleaned.length === 0) return;
+    await dbConnect();
+    await PlatformSettings.updateOne({ key: 'platform' }, { $pull: { ignoredImportKeys: { $in: cleaned } } });
     cache = null;
 }
 
@@ -44,7 +66,7 @@ let cache: { at: number; candidates: ImportCandidate[] } | null = null;
 export async function listPendingServers(force = false): Promise<ImportCandidate[]> {
     if (!force && cache && Date.now() - cache.at < 30_000) return cache.candidates;
     const [found, ignored] = await Promise.all([discoverImportCandidates(await environmentId()), getIgnoredKeys()]);
-    const candidates = found.filter(candidate => !ignored.includes(candidate.key));
+    const candidates = found.filter(candidate => !isImportCandidateIgnored(candidate, ignored));
     cache = { at: Date.now(), candidates };
     return candidates;
 }
@@ -85,6 +107,8 @@ export async function adoptFor(keys: string[], admin: IUser, ownerEmail?: string
         owner = found as IUser;
     }
     const results = await importCandidates(keys, owner, await environmentId());
+    const importedKeys = results.filter(result => result.success).map(result => result.key);
+    if (importedKeys.length > 0) await unignoreServers(importedKeys);
     cache = null;
     return { results, owner: owner.email };
 }

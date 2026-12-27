@@ -342,6 +342,24 @@ export async function deleteServer(serverId: string, server: Record<string, unkn
                 details.push('Server record not found in database (may have already been deleted)');
             }
 
+            // Record deleted imported servers in ignoredImportKeys so background auto-import
+            // (adoptForSoleAdmin) does not re-add them from their preserved folder or container.
+            if (imported) {
+                const { ignoreServers } = await import('@/lib/server/existingServers');
+                const ignoreKeys: string[] = [];
+                if (typeof server.folderPath === 'string' && server.folderPath.trim()) {
+                    ignoreKeys.push(`folder:${server.folderPath.trim()}`);
+                }
+                const containerName = getContainerName(server as { uniqueId: string; containerName?: string });
+                if (containerName) {
+                    ignoreKeys.push(`docker:${containerName}`);
+                }
+                if (ignoreKeys.length > 0) {
+                    await ignoreServers(ignoreKeys);
+                    details.push(`Added ${ignoreKeys.join(', ')} to ignored imports so it will not be re-imported automatically`);
+                }
+            }
+
         } catch (dbError) {
             details.push(`Error: Database deletion failed - ${dbError instanceof Error ? dbError.message : 'Unknown error'}`);
             hasErrors = true;
