@@ -60,3 +60,6 @@ uploads/*
 # other local yaml
 *.local.yaml
 *.local.yml
+
+# local AI / conversation context (never commit)
+/CONTEXT.local.md

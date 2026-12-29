@@ -45,7 +45,7 @@ $heading-font: var(--font-press-start);
     position: absolute;
     // Inset expands the div to cover the parent, with extra height
     // to prevent gaps during the parallax scroll.
-    inset: -25% 0 -25% 0;
+    // inset: -25% 0 -25% 0;
     background-size: cover;
     background-position: center;
     background-repeat: no-repeat;
