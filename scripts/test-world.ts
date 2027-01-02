@@ -114,6 +114,70 @@ async function main() {
     assert.equal(notWorld.info.found, false);
     await notWorld.cleanup();
 
+    // Chunked world upload helper checks
+    console.log('Chunked upload');
+    const {
+        initWorldChunkUpload,
+        appendWorldChunk,
+        readWorldChunkMeta,
+        getWorldChunkPaths,
+        removeWorldChunkUpload,
+        isValidUploadId,
+    } = await import('../lib/server/world/chunkUpload');
+    assert.equal(isValidUploadId('../evil'), false);
+    assert.equal(getWorldChunkPaths('../evil'), null);
+    const meta = await initWorldChunkUpload({
+        userEmail: 'tester@example.com',
+        serverId: 'srv-1',
+        fileName: 'world.zip',
+        totalSize: 11,
+        maxBytes: 1024,
+    });
+    assert.equal(isValidUploadId(meta.uploadId), true);
+    const badOffset = await appendWorldChunk({
+        uploadId: meta.uploadId,
+        userEmail: 'tester@example.com',
+        serverId: 'srv-1',
+        offset: 5,
+        chunk: Buffer.from('hello '),
+        maxBytes: 1024,
+    });
+    assert.equal(badOffset.ok, false);
+    if (!badOffset.ok) assert.equal(badOffset.status, 409);
+    const badOwner = await appendWorldChunk({
+        uploadId: meta.uploadId,
+        userEmail: 'other@example.com',
+        serverId: 'srv-1',
+        offset: 0,
+        chunk: Buffer.from('hello '),
+        maxBytes: 1024,
+    });
+    assert.equal(badOwner.ok, false);
+    if (!badOwner.ok) assert.equal(badOwner.status, 403);
+    const c1 = await appendWorldChunk({
+        uploadId: meta.uploadId,
+        userEmail: 'tester@example.com',
+        serverId: 'srv-1',
+        offset: 0,
+        chunk: Buffer.from('hello '),
+        maxBytes: 1024,
+    });
+    assert.equal(c1.ok, true);
+    const c2 = await appendWorldChunk({
+        uploadId: meta.uploadId,
+        userEmail: 'tester@example.com',
+        serverId: 'srv-1',
+        offset: 6,
+        chunk: Buffer.from('world'),
+        maxBytes: 1024,
+    });
+    assert.equal(c2.ok, true);
+    const paths = getWorldChunkPaths(meta.uploadId)!;
+    assert.equal((await fs.readFile(paths.partPath)).toString('utf8'), 'hello world');
+    assert.equal((await readWorldChunkMeta(meta.uploadId))?.receivedBytes, 11);
+    await removeWorldChunkUpload(meta.uploadId);
+    assert.equal(await readWorldChunkMeta(meta.uploadId), null);
+
     await fs.rm(root, { recursive: true, force: true });
     console.log('All world checks passed');
 }
