@@ -17,3 +17,7 @@
 .blocked { padding: 0.9rem 1rem; border: 2px solid $accent-red; border-radius: 10px; background-color: rgba($accent-red, 0.1); color: $error-red; font-weight: 600; font-size: 0.9rem; }
 .row { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }
 .btn { padding: 0.5rem 0.95rem; border: 1px solid $border-color; border-radius: 8px; background-color: rgba($border-color, 0.25); color: $text-primary; font-size: 0.85rem; font-weight: 600; cursor: pointer; &:disabled { opacity: 0.45; cursor: not-allowed; } &.primary { border-color: $accent-blue; background-color: $accent-blue; color: $white; } &.red { border-color: $accent-red; background-color: $accent-red; color: $white; } }
+.progressWrap { display: grid; gap: 0.4rem; padding: 0.7rem 0.9rem; border: 1px solid rgba($accent-blue, 0.4); border-radius: 8px; background-color: rgba($accent-blue, 0.08); }
+.progressMeta { display: flex; justify-content: space-between; gap: 0.5rem; font-size: 0.82rem; color: $text-secondary; font-variant-numeric: tabular-nums; }
+.progressTrack { height: 8px; border-radius: 999px; background-color: rgba(148, 163, 184, 0.2); overflow: hidden; }
+.progressFill { display: block; height: 100%; border-radius: 999px; background: linear-gradient(90deg, $accent-blue, #60a5fa); transition: width 0.2s ease; }
