@@ -178,6 +178,102 @@ async function main() {
     await removeWorldChunkUpload(meta.uploadId);
     assert.equal(await readWorldChunkMeta(meta.uploadId), null);
 
+    // Player UUID mapping & singleplayer Data.Player extraction checks
+    console.log('Player UUID remapping');
+    const {
+        offlineUuidForUsername,
+        uuidVersion,
+        uuidToIntArray,
+        intArrayToUuid,
+        detectServerUuidMode,
+        parsePlayerDataFilePath,
+        remapPlayerDataFilePath,
+        rewriteUuidReferencesInJson,
+        rewritePlayerDatUuid,
+        extractSingleplayerPlayerDat,
+        buildPlayerUuidRemap,
+    } = await import('../lib/server/world/playerData');
+
+    // Known Minecraft offline UUIDv3 for "Steve" (Java UUID.nameUUIDFromBytes("OfflinePlayer:Steve"))
+    const steveOffline = offlineUuidForUsername('Steve');
+    assert.equal(steveOffline, '5627dd98-e6be-3c21-b8a8-e92344183641');
+    assert.equal(uuidVersion(steveOffline), 3);
+    assert.equal(uuidVersion('46edebbb-6958-4a8b-bc67-778234d18b23'), 4);
+    assert.equal(intArrayToUuid(uuidToIntArray(steveOffline)), steveOffline);
+
+    // Server UUID mode detection
+    assert.equal(detectServerUuidMode({ onlineMode: false, proxyForwarding: 'none' }), 'offline');
+    assert.equal(detectServerUuidMode({ onlineMode: true, proxyForwarding: 'none' }), 'online');
+    assert.equal(detectServerUuidMode({ onlineMode: false, proxyForwarding: 'modern', proxyOnlineMode: true }), 'online');
+    assert.equal(detectServerUuidMode({ onlineMode: false, proxyForwarding: 'modern', proxyOnlineMode: false }), 'offline');
+    assert.equal(detectServerUuidMode({ onlineMode: false, proxyForwarding: 'modern', existingUuids: [steveOffline] }), 'offline');
+
+    // Path parsing & remapping across playerdata, 26.x players/data, stats, advancements, and plugin folders
+    assert.deepEqual(parsePlayerDataFilePath('world/playerdata/46edebbb-6958-4a8b-bc67-778234d18b23.dat'), {
+        dir: 'world/playerdata',
+        uuid: '46edebbb-6958-4a8b-bc67-778234d18b23',
+        ext: '.dat',
+    });
+    assert.deepEqual(parsePlayerDataFilePath('world/players/stats/46edebbb-6958-4a8b-bc67-778234d18b23.json'), {
+        dir: 'world/players/stats',
+        uuid: '46edebbb-6958-4a8b-bc67-778234d18b23',
+        ext: '.json',
+    });
+    assert.deepEqual(parsePlayerDataFilePath('world/data/plugin/46edebbb69584a8bbc67778234d18b23.json'), {
+        dir: 'world/data/plugin',
+        uuid: '46edebbb-6958-4a8b-bc67-778234d18b23',
+        ext: '.json',
+    });
+    assert.equal(
+        remapPlayerDataFilePath('world/players/data/46edebbb-6958-4a8b-bc67-778234d18b23.dat_old', '46edebbb-6958-4a8b-bc67-778234d18b23', steveOffline),
+        `world/players/data/${steveOffline}.dat_old`,
+    );
+
+    // JSON UUID reference rewriting (dashed + compact)
+    const onlineSteve = '8667ba71-b85a-4004-af54-457a9734eed7';
+    const jsonBuf = Buffer.from(JSON.stringify({ owner: onlineSteve, compact: onlineSteve.replace(/-/g, '') }));
+    const rewrittenJson = JSON.parse(rewriteUuidReferencesInJson(jsonBuf, new Map([[onlineSteve, steveOffline]])).toString('utf8'));
+    assert.equal(rewrittenJson.owner, steveOffline);
+    assert.equal(rewrittenJson.compact, steveOffline.replace(/-/g, ''));
+
+    // Singleplayer Data.Player extraction + NBT UUID rewriting
+    const spLevel = zlib.gzipSync(nbt.writeUncompressed({
+        type: 'compound',
+        name: '',
+        value: {
+            Data: {
+                type: 'compound',
+                value: {
+                    LevelName: { type: 'string', value: 'Singleplayer' },
+                    Player: {
+                        type: 'compound',
+                        value: {
+                            UUID: { type: 'intArray', value: uuidToIntArray(onlineSteve) },
+                            XpLevel: { type: 'int', value: 42 },
+                        },
+                    },
+                },
+            },
+        },
+    } as Parameters<typeof nbt.writeUncompressed>[0]));
+    const extractedSp = await extractSingleplayerPlayerDat(spLevel);
+    assert.ok(extractedSp, 'singleplayer Data.Player should be extracted');
+    assert.equal(extractedSp?.uuid, onlineSteve);
+    const rewrittenDat = await rewritePlayerDatUuid(extractedSp!.buffer, steveOffline);
+    const reparsed = nbt.simplify((await nbt.parse(rewrittenDat)).parsed) as { UUID: number[]; XpLevel: number };
+    assert.equal(intArrayToUuid(reparsed.UUID), steveOffline);
+    assert.equal(reparsed.XpLevel, 42);
+
+    // End-to-end remap plan (local identity, no network needed)
+    const plan = await buildPlayerUuidRemap({
+        sourceUuids: [onlineSteve],
+        targetMode: 'offline',
+        knownIdentities: [{ name: 'Steve', uuid: onlineSteve }],
+        enableMojangLookup: false,
+    });
+    assert.equal(plan.remap.get(onlineSteve), steveOffline);
+    assert.equal(plan.usernames.get(onlineSteve), 'Steve');
+
     await fs.rm(root, { recursive: true, force: true });
     console.log('All world checks passed');
 }

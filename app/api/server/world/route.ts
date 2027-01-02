@@ -12,6 +12,42 @@ import { authorizeFile, isDenied } from '@/lib/server/fileAccess';
 import { extractWorldZip, installWorld, MAX_WORLD_MB } from '@/lib/server/world/install';
 import { DOWNGRADE_WARNING, judgeWorld } from '@/lib/server/world/analyze';
 import { getWorldChunkPaths, readWorldChunkMeta, removeWorldChunkUpload } from '@/lib/server/world/chunkUpload';
+import { listProxies } from '@/lib/server/network/service';
+import { parseBungeeYaml, parseVelocityToml } from '@/lib/server/network/parse';
+import serverStorage from '@/lib/server/storage';
+
+async function resolveProxyUuidOptions(server: { network?: { forwarding?: string; links?: Array<{ proxyId?: string }> } }) {
+    const proxyForwarding = server.network?.forwarding ?? null;
+    let proxyOnlineMode: boolean | null = null;
+    const firstProxyId = server.network?.links?.[0]?.proxyId;
+    if (firstProxyId) {
+        const proxies = await listProxies().catch(() => []);
+        const matched = proxies.find(p => p.id === firstProxyId);
+        if (matched?.configPath) {
+            try {
+                const raw = (await serverStorage.getFileContents(matched.configPath)).toString('utf8');
+                proxyOnlineMode = matched.kind === 'velocity'
+                    ? parseVelocityToml(raw).onlineMode
+                    : parseBungeeYaml(raw).onlineMode;
+            } catch {
+                // Default to online mode when proxy forwarding is configured but config cannot be read
+            }
+        }
+    }
+    return { proxyForwarding, proxyOnlineMode };
+}
+
+function formatRemapMessage(remap?: { mode: 'online' | 'offline'; remappedPlayers: number; remappedFiles: number; extractedSingleplayer: boolean }): string {
+    if (!remap) return '';
+    const parts: string[] = [];
+    if (remap.remappedPlayers > 0) {
+        parts.push(`Matched ${remap.remappedPlayers} player(s) (${remap.remappedFiles} UUID file(s)) to ${remap.mode} mode (originals kept).`);
+    }
+    if (remap.extractedSingleplayer) {
+        parts.push('Imported singleplayer host data into multiplayer playerdata.');
+    }
+    return parts.length > 0 ? ` ${parts.join(' ')}` : '';
+}
 
 /**
  * POST /api/server/world
@@ -92,12 +128,16 @@ export async function POST(request: NextRequest) {
                         downgradeWarning: judgement.status === 'downgrade' ? DOWNGRADE_WARNING : undefined,
                     });
                 }
-                const config = (access.server.serverConfig ?? {}) as { serverType?: string; version?: string };
+                const config = (access.server.serverConfig ?? {}) as { serverType?: string; version?: string; onlineMode?: boolean };
+                const proxyOpts = await resolveProxyUuidOptions(access.server);
                 const result = await installWorld(extracted, {
                     serverFolder: access.base,
                     serverType: String(config.serverType ?? ''),
                     serverVersion: String(config.version ?? 'LATEST'),
                     acknowledgeDowngrade,
+                    proxyForwarding: proxyOpts.proxyForwarding,
+                    proxyOnlineMode: proxyOpts.proxyOnlineMode,
+                    serverOnlineMode: typeof config.onlineMode === 'boolean' ? config.onlineMode : null,
                 });
                 if (!result.installed) {
                     // Keep chunk file if user only needs to tick downgrade acknowledgement
@@ -111,8 +151,9 @@ export async function POST(request: NextRequest) {
                 }
                 return NextResponse.json({
                     success: true,
-                    message: `World imported (${result.files} files).${result.previous ? ' The previous world was moved to backups.' : ''}`,
+                    message: `World imported (${result.files} files).${result.previous ? ' The previous world was moved to backups.' : ''}${formatRemapMessage(result.playerRemap)}`,
                     judgement: result.judgement,
+                    playerRemap: result.playerRemap,
                     previous: result.previous ? result.previous.slice(access.base.length) : undefined,
                 });
             } finally {
@@ -161,20 +202,25 @@ export async function POST(request: NextRequest) {
                     downgradeWarning: judgement.status === 'downgrade' ? DOWNGRADE_WARNING : undefined,
                 });
             }
-            const config = (access.server.serverConfig ?? {}) as { serverType?: string; version?: string };
+            const config = (access.server.serverConfig ?? {}) as { serverType?: string; version?: string; onlineMode?: boolean };
+            const proxyOpts = await resolveProxyUuidOptions(access.server);
             const result = await installWorld(extracted, {
                 serverFolder: access.base,
                 serverType: String(config.serverType ?? ''),
                 serverVersion: String(config.version ?? 'LATEST'),
                 acknowledgeDowngrade,
+                proxyForwarding: proxyOpts.proxyForwarding,
+                proxyOnlineMode: proxyOpts.proxyOnlineMode,
+                serverOnlineMode: typeof config.onlineMode === 'boolean' ? config.onlineMode : null,
             });
             if (!result.installed) {
                 return NextResponse.json({ success: false, message: result.error, judgement: result.judgement }, { status: result.judgement?.status === 'blocked' ? 422 : 409 });
             }
             return NextResponse.json({
                 success: true,
-                message: `World imported (${result.files} files).${result.previous ? ' The previous world was moved to backups.' : ''}`,
+                message: `World imported (${result.files} files).${result.previous ? ' The previous world was moved to backups.' : ''}${formatRemapMessage(result.playerRemap)}`,
                 judgement: result.judgement,
+                playerRemap: result.playerRemap,
                 previous: result.previous ? result.previous.slice(access.base.length) : undefined,
             });
         } finally {

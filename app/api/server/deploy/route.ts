@@ -847,6 +847,8 @@ async function deployServer(serverId: string, server: IServer, user: IUser) {
                                 serverType: String(serverConfig.serverType ?? ''),
                                 serverVersion: String(serverConfig.version ?? 'LATEST'),
                                 acknowledgeDowngrade: (server.serverConfig as { worldDowngradeAccepted?: boolean }).worldDowngradeAccepted === true,
+                                proxyForwarding: networkPlan.forwarding ?? null,
+                                serverOnlineMode: typeof serverConfig.onlineMode === 'boolean' ? serverConfig.onlineMode : null,
                             });
                             if (!installed.installed) {
                                 console.warn('World not imported:', installed.error);
