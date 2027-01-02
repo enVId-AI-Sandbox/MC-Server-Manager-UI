@@ -114,9 +114,6 @@ export async function POST(request: NextRequest) {
         }
 
         if (body.action === 'memory') {
-            if (server.imported) {
-                return NextResponse.json({ message: 'This server was imported with an external container definition, so memory limits stay managed there.' }, { status: 409 });
-            }
             const config = (server.serverConfig ?? {}) as unknown as Record<string, unknown>;
             let mb: number;
             let mode: 'auto' | 'manual';
@@ -130,11 +127,95 @@ export async function POST(request: NextRequest) {
                 mode = 'auto';
             } else {
                 mb = Math.round(Number(body.memoryMb));
-                if (!Number.isFinite(mb) || mb < 512 || mb > 1024 * 1024) return NextResponse.json({ message: 'Memory has to be at least 512 MB.' }, { status: 400 });
+                if (!Number.isFinite(mb) || mb < 512 || mb > 1024 * 1024) {
+                    return NextResponse.json({ message: 'Memory has to be at least 512 MB.' }, { status: 400 });
+                }
                 mode = 'manual';
             }
-            await Server.updateOne({ _id: server._id }, { $set: { 'serverConfig.serverMemory': mb, 'serverConfig.memoryMode': mode } });
-            return NextResponse.json({ success: true, message: `Memory is ${mb} MB (${mode}). It applies the next time the container is recreated.`, memory: { mb, mode } });
+
+            const restartNow = body.restartNow === true;
+            const memoryValue = `${mb}M`;
+
+            const { invalidateComposeSyncCache, locateServerCompose } = await import('@/lib/server/composeSync');
+            const environments = await portainer.getEnvironments().catch(() => []);
+            const environmentId = server.environmentId && environments.some(env => env.Id === server.environmentId)
+                ? server.environmentId
+                : environments[0]?.Id ?? server.environmentId ?? 1;
+            portainer.DefaultEnvironmentId = environmentId;
+
+            if (server.imported) {
+                const located = await locateServerCompose(server, environmentId).catch(() => null);
+                if (!located) {
+                    return NextResponse.json({
+                        message: 'No Docker Compose file or Portainer stack was found for this imported server; update its memory where its container is defined.',
+                    }, { status: 409 });
+                }
+            }
+
+            await Server.updateOne(
+                { _id: server._id },
+                {
+                    $set: {
+                        'serverConfig.serverMemory': mb,
+                        'serverConfig.memoryMode': mode,
+                        'serverConfig.itzgEnv.MEMORY': memoryValue,
+                        'serverConfig.pendingMemoryRestart': !restartNow,
+                    },
+                },
+            );
+            invalidateComposeSyncCache(server.uniqueId);
+            const fresh = (await Server.findOne({ _id: server._id })) ?? server;
+
+            if (restartNow) {
+                const applied = await applyMergedComposeToServer(fresh, environmentId, {
+                    mode: 'apply-explicit',
+                    explicitEnvKeys: new Set(['MEMORY']),
+                    removedEnvKeys: new Set(['MAX_MEMORY', 'INIT_MEMORY']),
+                    fallbackGenerateYaml: server.imported
+                        ? undefined
+                        : async () => createMinecraftServerFromRecord(fresh, environmentId, fresh.email).generateDockerComposeYaml(),
+                });
+                if (!applied.applied) {
+                    return NextResponse.json({
+                        message: `Memory was saved (${mb} MB), but the container stack could not be updated to restart it.`,
+                        memory: { mb, mode, pendingRestart: true },
+                    }, { status: 500 });
+                }
+                // For file-backed compose sources, writing the file does not bounce the running container automatically
+                if (applied.sourceKind && applied.sourceKind !== 'portainer') {
+                    const container = await portainer.getContainerByIdentifier(getContainerName(fresh), environmentId).catch(() => null);
+                    if (container && container.State === 'running') {
+                        await portainer.restartContainer(container.Id, environmentId, 20).catch(() => undefined);
+                    }
+                }
+                await Server.updateOne(
+                    { _id: server._id },
+                    { $set: { 'serverConfig.pendingMemoryRestart': false } },
+                );
+                invalidateComposeSyncCache(server.uniqueId);
+                return NextResponse.json({
+                    success: true,
+                    restarted: true,
+                    message: `Memory updated to ${mb} MB (${mode}) and the server is restarting.`,
+                    memory: { mb, mode, pendingRestart: false },
+                });
+            }
+
+            // Restart later: persist immediately to storage/fs compose without bouncing Portainer
+            const located = await locateServerCompose(fresh, environmentId).catch(() => null);
+            if (located && located.kind !== 'portainer' && located.filePath) {
+                await applyMergedComposeToServer(fresh, environmentId, {
+                    mode: 'apply-explicit',
+                    explicitEnvKeys: new Set(['MEMORY']),
+                    removedEnvKeys: new Set(['MAX_MEMORY', 'INIT_MEMORY']),
+                }).catch(() => undefined);
+            }
+            return NextResponse.json({
+                success: true,
+                restarted: false,
+                message: `Memory saved as ${mb} MB (${mode}). Restart the server when you are ready to apply it.`,
+                memory: { mb, mode, pendingRestart: true },
+            });
         }
 
         const environments = await portainer.getEnvironments();

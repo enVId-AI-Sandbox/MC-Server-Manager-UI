@@ -330,15 +330,18 @@ export function computeWebsiteUpdatesFromCompose(
         }
     }
 
-    // Memory -> serverMemory
-    if (snapshot.memoryMB && snapshot.memoryMB > 0) {
-        if (snapshot.memoryMB !== Number(nextConfig.serverMemory) || nextConfig.memoryMode !== 'manual') {
-            nextConfig.serverMemory = snapshot.memoryMB;
-            nextConfig.memoryMode = 'manual';
-            updatedFields.push('serverMemory');
+    // Memory -> serverMemory (skip overwriting when the user saved a new memory value with "Restart later")
+    const pendingMemory = nextConfig.pendingMemoryRestart === true;
+    if (!pendingMemory) {
+        if (snapshot.memoryMB && snapshot.memoryMB > 0) {
+            if (snapshot.memoryMB !== Number(nextConfig.serverMemory) || nextConfig.memoryMode !== 'manual') {
+                nextConfig.serverMemory = snapshot.memoryMB;
+                nextConfig.memoryMode = 'manual';
+                updatedFields.push('serverMemory');
+            }
+        } else if (Number(nextConfig.serverMemory) > 0) {
+            missingInCompose.push('MEMORY');
         }
-    } else if (Number(nextConfig.serverMemory) > 0) {
-        missingInCompose.push('MEMORY');
     }
 
     // Port -> server.port & serverConfig.port

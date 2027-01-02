@@ -72,6 +72,25 @@ export async function POST(request: NextRequest) {
             return NextResponse.json({ message: 'Container not found for this server.' }, { status: 404 });
         }
 
+        // If a pending memory change was saved with "Restart later", recreate the container stack so the new MEMORY env var applies
+        const pendingMemory = (server.serverConfig as { pendingMemoryRestart?: boolean } | undefined)?.pendingMemoryRestart === true;
+        if (pendingMemory && server.kind !== 'proxy') {
+            const { applyMergedComposeToServer, invalidateComposeSyncCache } = await import('@/lib/server/composeSync');
+            const { createMinecraftServerFromRecord } = await import('@/lib/server/minecraft');
+            const applied = await applyMergedComposeToServer(server, portainerEnvironmentId, {
+                mode: 'apply-explicit',
+                explicitEnvKeys: new Set(['MEMORY']),
+                removedEnvKeys: new Set(['MAX_MEMORY', 'INIT_MEMORY']),
+                fallbackGenerateYaml: server.imported
+                    ? undefined
+                    : async () => createMinecraftServerFromRecord(server, portainerEnvironmentId, server.email).generateDockerComposeYaml(),
+            }).catch(() => ({ applied: false }));
+            if (applied.applied) {
+                await Server.updateOne({ _id: server._id }, { $set: { 'serverConfig.pendingMemoryRestart': false } });
+                invalidateComposeSyncCache(server.uniqueId);
+            }
+        }
+
         // If plugin/mod updates are staged, stop first so open jars unlock, swap to new versioned files (and delete old ones), then start
         const hasStaged = addonsOf(server).some(entry => Boolean(entry.staged));
         if (hasStaged) {

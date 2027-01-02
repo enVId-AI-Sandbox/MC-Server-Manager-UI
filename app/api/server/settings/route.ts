@@ -76,7 +76,11 @@ export async function GET(request: NextRequest) {
             itzgEnv: user.isAdmin ? ((itzgEnv as OptionValues) ?? {}) : redactSecrets((itzgEnv as OptionValues) ?? {}, SECRET_ENV),
             serverProperties: user.isAdmin ? ((serverProperties as Record<string, string>) ?? {}) : redactSecrets((serverProperties as Record<string, string>) ?? {}, SECRET_PROPERTIES),
             ...(lockedEnv.length > 0 ? { lockedEnv, lockedProperties } : {}),
-            memory: { mb: Number(config.serverMemory) || null, mode: config.memoryMode ?? 'auto' },
+            memory: {
+                mb: Number(config.serverMemory) || null,
+                mode: config.memoryMode ?? 'auto',
+                pendingRestart: config.pendingMemoryRestart === true,
+            },
             isAdmin: Boolean(user.isAdmin),
             missingInCompose: composeSync?.missingInCompose ?? [],
             composeSourceKind: composeSync?.sourceKind ?? null,
