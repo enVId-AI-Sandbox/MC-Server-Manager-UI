@@ -33,7 +33,8 @@ export default function AdminTab({ info, onChanged }: { info: ServerInfo; onChan
     const { showNotification, showConfirmDialog } = useNotifications();
     const [busy, setBusy] = useState<string | null>(null);
     const [memory, setMemory] = useState('');
-    const [memoryInfo, setMemoryInfo] = useState<{ mb: number | null; mode: string } | null>(null);
+    const [memoryInfo, setMemoryInfo] = useState<{ mb: number | null; mode: string; pendingRestart?: boolean } | null>(null);
+    const [pendingMemoryAction, setPendingMemoryAction] = useState<{ auto: boolean; mb?: number } | null>(null);
     const [imageStatus, setImageStatus] = useState<ImageCheckStatus | null>(null);
     const [imageError, setImageError] = useState<string | null>(null);
 
@@ -100,12 +101,27 @@ export default function AdminTab({ info, onChanged }: { info: ServerInfo; onChan
         return () => { cancelled = true; };
     }, [info.uniqueId]);
 
-    const saveMemory = async (auto: boolean) => {
+    const saveMemory = async (auto: boolean, restartNow: boolean, explicitMb?: number) => {
         setBusy('memory');
-        const { ok, body } = await postJson<{ memory?: { mb: number; mode: string } }>('/api/server/update', { uniqueId: info.uniqueId, action: 'memory', memoryMb: auto ? 'auto' : Number(memory) });
+        const { ok, body } = await postJson<{ memory?: { mb: number; mode: string; pendingRestart?: boolean } }>('/api/server/update', {
+            uniqueId: info.uniqueId,
+            action: 'memory',
+            memoryMb: auto ? 'auto' : Number(explicitMb ?? memory),
+            restartNow,
+        });
         setBusy(null);
-        if (ok && body.memory) { setMemoryInfo(body.memory); setMemory(String(body.memory.mb)); }
+        setPendingMemoryAction(null);
+        if (ok && body.memory) {
+            setMemoryInfo(body.memory);
+            setMemory(String(body.memory.mb));
+            onChanged();
+        }
         showNotification({ type: ok ? 'success' : 'error', title: 'Memory', message: body.message ?? (ok ? 'Saved.' : 'Failed.') });
+    };
+
+    const requestMemoryChange = (auto: boolean) => {
+        if (!auto && (!memory || Number(memory) < 512)) return;
+        setPendingMemoryAction({ auto, mb: auto ? undefined : Math.round(Number(memory)) });
     };
 
     const runImageUpdate = () => {
@@ -136,14 +152,67 @@ export default function AdminTab({ info, onChanged }: { info: ServerInfo; onChan
                     </span>
                 </div>
                 <p>{memoryInfo?.mode === 'manual' ? 'Set by hand. It does not change when plugins or mods are added.' : 'Sized automatically from the plugins, mods and player slots of this server.'}</p>
+                {memoryInfo?.pendingRestart && (
+                    <div className={`${styles.notice} ${styles.warning}`} style={{ marginBottom: '0.85rem', alignItems: 'center' }}>
+                        <span>Pending restart — {memoryInfo.mb} MB ({memoryInfo.mode}) is saved and will apply when the container is recreated.</span>
+                        <button
+                            type="button"
+                            className={`${styles.btn} ${styles.small} ${styles.primary}`}
+                            disabled={busy !== null}
+                            onClick={() => void saveMemory(memoryInfo.mode === 'auto', true, memoryInfo.mb ?? undefined)}
+                        >
+                            {busy === 'memory' ? 'Restarting…' : 'Restart now'}
+                        </button>
+                    </div>
+                )}
                 <label className={styles.field}>Heap (MB)
-                    <input className={styles.input} type="number" min={512} value={memory} onChange={event => setMemory(event.target.value)} />
+                    <input className={styles.input} type="number" min={512} value={memory} onChange={event => { setMemory(event.target.value); setPendingMemoryAction(null); }} />
                 </label>
-                <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', marginTop: '0.85rem' }}>
-                    <button className={`${styles.btn} ${styles.primary}`} disabled={busy !== null || !memory || Number(memory) < 512} onClick={() => void saveMemory(false)}>Set memory</button>
-                    <button className={styles.btn} disabled={busy !== null || memoryInfo?.mode !== 'manual'} onClick={() => void saveMemory(true)}>Back to automatic</button>
-                </div>
-                <p className={styles.muted} style={{ marginTop: '0.65rem' }}>Applies the next time the container is recreated.</p>
+                {!pendingMemoryAction ? (
+                    <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', marginTop: '0.85rem' }}>
+                        <button className={`${styles.btn} ${styles.primary}`} disabled={busy !== null || !memory || Number(memory) < 512} onClick={() => requestMemoryChange(false)}>
+                            {busy === 'memory' ? 'Saving…' : 'Set memory'}
+                        </button>
+                        <button className={styles.btn} disabled={busy !== null || memoryInfo?.mode !== 'manual'} onClick={() => requestMemoryChange(true)}>
+                            Back to automatic
+                        </button>
+                    </div>
+                ) : (
+                    <div className={`${styles.notice} ${styles.info}`} style={{ marginTop: '0.85rem', flexDirection: 'column', gap: '0.6rem' }}>
+                        <span>
+                            {pendingMemoryAction.auto
+                                ? 'Switch memory back to automatic sizing. Restart now to apply immediately, or save and restart later?'
+                                : `Save memory as ${pendingMemoryAction.mb} MB. Restart now to apply immediately, or save and restart later?`}
+                        </span>
+                        <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+                            <button
+                                type="button"
+                                className={`${styles.btn} ${styles.small} ${styles.primary}`}
+                                disabled={busy !== null}
+                                onClick={() => void saveMemory(pendingMemoryAction.auto, true, pendingMemoryAction.mb)}
+                            >
+                                {busy === 'memory' ? 'Applying…' : 'Restart now'}
+                            </button>
+                            <button
+                                type="button"
+                                className={`${styles.btn} ${styles.small}`}
+                                disabled={busy !== null}
+                                onClick={() => void saveMemory(pendingMemoryAction.auto, false, pendingMemoryAction.mb)}
+                            >
+                                {busy === 'memory' ? 'Saving…' : 'Restart later'}
+                            </button>
+                            <button
+                                type="button"
+                                className={`${styles.btn} ${styles.small}`}
+                                disabled={busy !== null}
+                                onClick={() => setPendingMemoryAction(null)}
+                            >
+                                Cancel
+                            </button>
+                        </div>
+                    </div>
+                )}
+                <p className={styles.muted} style={{ marginTop: '0.65rem' }}>Changes are written to both the database and Docker Compose so refreshes and syncs never revert them.</p>
             </section>
 
             <section className={styles.card}>
