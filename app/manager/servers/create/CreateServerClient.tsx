@@ -1678,7 +1678,7 @@ export default function CreateServerClient({
                 <p className={styles.currentStepText}>{currentStep}</p>
                 {elapsedSeconds >= 10 && (
                   <p className={styles.longWaitHint}>
-                    First-time server initialization downloads Minecraft, applies patches, and generates world files — this can take 1–3 minutes.
+                    Setting up containers and uploading files — any remaining config changes will finish automatically in the background after the server starts.
                   </p>
                 )}
                 <div className={styles.creationSteps}>
