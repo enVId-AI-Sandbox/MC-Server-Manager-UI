@@ -7,7 +7,7 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import extractZip from 'extract-zip';
+import { StreamingZipReader } from '@/lib/server/backups/zipReader';
 import serverStorage from '@/lib/server/storage';
 import { getServerType } from '@/lib/data/itzg/serverTypes';
 import { analyzeWorldFolder, judgeWorld, type WorldInfo, type WorldJudgement } from './analyze';
@@ -27,14 +27,41 @@ export interface ExtractedWorld {
     cleanup: () => Promise<void>;
 }
 
-/** Extracts a zip into a temporary folder and analyses it. The caller has to run cleanup() */
+/** Resolves a zip entry name strictly inside `root`, normalizing Windows backslashes and blocking zip-slip traversal. */
+function resolveExtractedEntryPath(root: string, entryName: string): string | null {
+    if (!entryName || entryName.includes('\0')) return null;
+    const parts = entryName
+        .replace(/\\/g, '/')
+        .split('/')
+        .filter(part => part !== '' && part !== '.');
+    if (parts.length === 0 || parts.includes('..')) return null;
+    // Strip Windows drive letters like "C:" if an archive accidentally included one
+    if (/^[a-zA-Z]:$/.test(parts[0])) return null;
+    const resolvedRoot = path.resolve(root);
+    const absolute = path.resolve(resolvedRoot, ...parts);
+    const prefix = resolvedRoot.endsWith(path.sep) ? resolvedRoot : resolvedRoot + path.sep;
+    return absolute.startsWith(prefix) ? absolute : null;
+}
+
+/** Extracts a zip into a temporary folder using our pure-Node streaming ZIP/ZIP64 reader and analyses it. */
 export async function extractWorldZip(zipPath: string): Promise<ExtractedWorld> {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'mms-world-'));
     const cleanup = () => fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
     try {
         const stat = await fs.stat(zipPath);
         if (stat.size > MAX_WORLD_MB * 1024 * 1024) throw new Error(`The world is larger than ${MAX_WORLD_MB} MB.`);
-        await extractZip(zipPath, { dir });
+        const reader = await StreamingZipReader.open(zipPath);
+        let extractedCount = 0;
+        for (const entry of reader.entries) {
+            if (entry.isDirectory) continue;
+            const target = resolveExtractedEntryPath(dir, entry.name);
+            if (!target) continue;
+            extractedCount += 1;
+            if (extractedCount > MAX_FILES) {
+                throw new Error('This world archive has too many files.');
+            }
+            await reader.extractEntryToFile(entry, target);
+        }
         return { dir, info: await analyzeWorldFolder(dir), cleanup };
     } catch (error) {
         await cleanup();

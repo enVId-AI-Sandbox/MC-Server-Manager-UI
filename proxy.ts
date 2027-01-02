@@ -24,9 +24,9 @@ export function proxy(request: NextRequest) {
     return response;
 }
 
-// Configure which paths the middleware should run on
+// Exclude large file upload endpoints so Next.js does not buffer or truncate their bodies at the 10 MB proxy limit
 export const config = {
     matcher: [
-        '/api/:path*',
+        '/api/((?!server/world$|server/files/upload$|server/files/put$).*)',
     ],
 };

@@ -1,7 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { createWriteStream } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import type { ReadableStream as WebReadableStream } from 'node:stream/web';
 import portainer from '@/lib/server/portainer';
 import { getContainerName } from '@/lib/server/containerNames';
 import { authorizeFile, isDenied } from '@/lib/server/fileAccess';
@@ -36,7 +40,10 @@ export async function POST(request: NextRequest) {
         }
 
         temp = path.join(os.tmpdir(), `mms-world-upload-${Date.now()}-${Math.random().toString(36).slice(2)}.zip`);
-        await fs.writeFile(temp, Buffer.from(await file.arrayBuffer()));
+        await pipeline(
+            Readable.fromWeb(file.stream() as unknown as WebReadableStream<Uint8Array>),
+            createWriteStream(temp),
+        );
 
         const extracted = await extractWorldZip(temp);
         try {

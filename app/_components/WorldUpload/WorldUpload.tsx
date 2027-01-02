@@ -36,7 +36,22 @@ export default function WorldUpload({ uniqueId, version, running }: { uniqueId: 
         form.append('file', picked);
         Object.entries(extra).forEach(([key, value]) => form.append(key, value));
         const response = await fetch('/api/server/world', { method: 'POST', body: form });
-        return { ok: response.ok, body: await response.json().catch(() => ({})) as Check & { message?: string; success?: boolean } };
+        const raw = await response.text();
+        let body: Check & { message?: string; error?: string; success?: boolean } = {} as Check;
+        try {
+            body = raw ? (JSON.parse(raw) as Check & { message?: string; error?: string; success?: boolean }) : ({} as Check);
+        } catch {
+            body = {} as Check;
+        }
+        if (!response.ok && !body.message && !body.error) {
+            body.message = response.status === 413
+                ? 'The world zip exceeded the server or proxy upload size limit (HTTP 413).'
+                : `The world check failed (HTTP ${response.status}).`;
+        }
+        if (!body.message && body.error) {
+            body.message = body.error;
+        }
+        return { ok: response.ok, body };
     };
 
     const pick = async (picked: File | undefined) => {
@@ -47,8 +62,8 @@ export default function WorldUpload({ uniqueId, version, running }: { uniqueId: 
         try {
             const { ok, body } = await send(picked, { checkOnly: 'true' });
             if (!ok) setError(body.message ?? 'The world could not be read.'); else setCheck(body);
-        } catch {
-            setError('The world could not be checked.');
+        } catch (err) {
+            setError(err instanceof Error && err.message ? err.message : 'The world could not be checked.');
         } finally {
             setBusy(false);
         }
