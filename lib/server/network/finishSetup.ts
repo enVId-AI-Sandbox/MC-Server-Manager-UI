@@ -10,7 +10,7 @@ import serverStorage from '@/lib/server/storage';
 import { getContainerName } from '@/lib/server/containerNames';
 import { getEnvironmentId, syncServerNetwork } from './service';
 
-const RETRY_AFTER_MS = 90_000;
+const RETRY_AFTER_MS = 20_000;
 
 async function pendingFileExists(folder: string, pending: string[]): Promise<boolean> {
     const candidates = new Map<string, string[]>([

@@ -7,7 +7,6 @@ import portainer from "@/lib/server/portainer";
 import MinecraftServerManager from "@/lib/server/serverManager";
 import { createMinecraftServer, convertClientConfigToServerConfig, ClientServerConfig } from "@/lib/server/minecraft";
 import verificationService from "@/lib/server/verify";
-import velocityService from "@/lib/server/velocity";
 import { getContainerName } from "@/lib/server/containerNames";
 import { adoptExistingProxies } from "@/lib/server/network/proxyManagement";
 import { planServerNetwork, syncServerNetwork } from "@/lib/server/network/service";
@@ -20,7 +19,7 @@ import { extractWorldZip, installWorld } from '@/lib/server/world/install';
 import { installFromLink } from '@/lib/server/addons/manager';
 import { subdomainLabel } from '@/lib/server/subdomain';
 import { isRestrictedPort } from '@/lib/config/portConfig';
-import { calculateDeploymentProgress, calculateStartupWaitStepProgress } from '@/lib/server/deployProgress';
+import { calculateDeploymentProgress } from '@/lib/server/deployProgress';
 
 // Interface for server config as stored in database (with FileInfo instead of AnalyzedFile)
 interface DatabaseServerConfig {
@@ -910,47 +909,21 @@ async function deployServer(serverId: string, server: IServer, user: IUser) {
                 container.Names.some(name => name.replace(/^\//, '') === getContainerName(freshServer) || name.includes(`minecraft-${serverId}`) || name.includes(serverId))
             );
 
-            // The server has to create its files once (server.properties, spigot.yml, paper-global.yml) before they can be set up
-            let filesReady = false;
-            if (serverContainer) {
-                if (serverContainer.State === 'created' || serverContainer.State === 'exited') {
-                    await updateStep(serverId, 'velocity', 'running', 10, 'Starting container so Minecraft creates initial files...');
-                    await portainer.axiosInstance.post(`/api/endpoints/${portainerEnvironmentId}/docker/containers/${serverContainer.Id}/start`);
-                }
-                await updateStep(serverId, 'velocity', 'running', 15, 'Initializing Minecraft server (first launch downloads and builds jar)...');
-                const serverTypeLower = String(serverConfig.serverType ?? '').toLowerCase();
-                const requiredFiles = ['server.properties'];
-                if (['spigot', 'bukkit', 'craftbukkit', 'paper', 'purpur', 'folia', 'pufferfish', 'leaf'].includes(serverTypeLower)) {
-                    requiredFiles.push('spigot.yml');
-                }
-                if (['paper', 'purpur', 'folia', 'pufferfish', 'leaf'].includes(serverTypeLower)) {
-                    requiredFiles.push('config/paper-global.yml|paper.yml');
-                }
-                const ready = await velocityService.waitForServerFilesToBeCreated(
-                    serverContainer.Id,
-                    portainerEnvironmentId,
-                    180000,
-                    requiredFiles,
-                    {
-                        pollIntervalMs: 3000,
-                        onProgress: async ({ elapsedMs, foundFiles, latestLogLine }) => {
-                            const secs = Math.max(1, Math.round(elapsedMs / 1000));
-                            const stepPct = calculateStartupWaitStepProgress(elapsedMs, foundFiles.length, requiredFiles.length);
-                            const fileStatus = `${foundFiles.length}/${requiredFiles.length} config files ready (${secs}s)`;
-                            const detail = latestLogLine ? `${fileStatus} — ${latestLogLine}` : fileStatus;
-                            await updateStep(serverId, 'velocity', 'running', stepPct, detail);
-                        },
-                    }
-                );
-                filesReady = ready.success;
-                if (!ready.success) console.warn(`[Deploy] Server files not ready: ${ready.error}`);
+            // Start the container (if not already running) and link it to the proxy network immediately.
+            // Any config files that Minecraft only creates on first boot (server.properties, spigot.yml,
+            // paper-global.yml) are tracked in network.pendingFiles and patched in the background once created.
+            if (serverContainer && (serverContainer.State === 'created' || serverContainer.State === 'exited')) {
+                await updateStep(serverId, 'velocity', 'running', 25, 'Starting container...');
+                await portainer.axiosInstance.post(`/api/endpoints/${portainerEnvironmentId}/docker/containers/${serverContainer.Id}/start`);
             }
 
-            await updateStep(serverId, 'velocity', 'running', 90, 'Adding the server to its proxies...');
+            await updateStep(serverId, 'velocity', 'running', 65, 'Adding the server to its proxies...');
             await adoptExistingProxies(user.email).catch(() => []);
-            const result = await syncServerNetwork(freshServer, { restart: filesReady, environmentId: portainerEnvironmentId });
+            const result = await syncServerNetwork(freshServer, { restart: false, environmentId: portainerEnvironmentId });
+            const pendingCount = (await Server.findOne({ uniqueId: serverId }, 'network.pendingFiles').lean<{ network?: { pendingFiles?: string[] } } | null>())?.network?.pendingFiles?.length ?? 0;
+            const pendingNote = pendingCount > 0 ? ' — remaining config files will finish in the background after startup' : '';
             const message = result.linked.length > 0
-                ? `Connected to ${result.linked.length} prox${result.linked.length === 1 ? 'y' : 'ies'} (${result.forwarding} forwarding)`
+                ? `Connected to ${result.linked.length} prox${result.linked.length === 1 ? 'y' : 'ies'} (${result.forwarding} forwarding)${pendingNote}`
                 : result.warnings.length > 0 ? result.warnings[0].message : 'No proxy to connect to';
             console.log('[Deploy] Network setup:', result.details.join(' | '));
             await updateStep(serverId, 'velocity', 'completed', 100, message);
